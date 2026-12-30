@@ -313,7 +313,7 @@ void loop() {
     else if (command=='P') board.setPixelClock(Serial.readStringUntil('\n').toInt());
     else if (command=='d') {
       Serial.println("FRAME_BEGIN 768000");
-      Serial.write((const uint8_t *)board.displayedPixels(),800*480*2);
+      board.dumpFrame(Serial);
       Serial.println("\nFRAME_END");
     }
   }

@@ -76,12 +76,20 @@ SDA=15/SCL=16. P1 del expansor activa la iluminación y P2 resetea el táctil. E
 también contempla 0x30 como alternativa, pero nunca espera indefinidamente una dirección
 inexistente. El número serigrafiado de revisión no se ha confirmado visualmente.
 
-Se dibuja directamente en dos fotogramas del controlador, en PSRAM, y el anterior
-solo se reutiliza después de confirmar el intercambio. La transferencia al LCD se
-realiza mediante DMA directo, a un reloj de píxel de 8 MHz, sin recopia continua
-desde PSRAM a búferes internos por interrupciones. No se repinta toda la pantalla
-cada pocos segundos: se actualiza al recibir datos, cambiar de vista o interactuar.
-El aviso `RGB_SWAP_TIMEOUT` evita reutilizar un fotograma que podría seguir en uso.
+Se usan dos fotogramas de 4 bits por píxel en PSRAM, con una paleta que conserva
+los once colores de la interfaz. Cada fotograma ocupa 192 000 bytes. La lectura
+continua de PSRAM se reduce cuatro veces frente a RGB565; una tabla en RAM interna
+expande los píxeles a RGB565 en dos búferes DMA internos de veinte líneas.
+El reloj del LCD se mantiene en **20 MHz**. El intercambio se hace al terminar un
+fotograma y el anterior solo se reutiliza después de dos límites de fotograma.
+No se repinta toda la pantalla cada pocos segundos: se actualiza al recibir datos,
+cambiar de vista o interactuar. `RGB_SWAP_TIMEOUT` protege el búfer aún en uso.
+
+El controlador RGB incluido deriva de la versión exacta de ESP-IDF usada por
+Arduino ESP32 3.3.7. Desactiva el reinicio DMA automático en cada VSYNC y exporta
+nombres propios para no modificar el SDK instalado. Ver `NOTICE-RGB.md` y
+`LICENSE-ESP-IDF.txt`. La imagen se ha comprobado en el panel conectado, incluida
+la confirmación visual de que ya no se desplaza ni parpadea.
 
 ## Servicio de Core01
 
@@ -118,7 +126,7 @@ UART a 115200 baudios informa del estado del LCD, táctil, red, HTTP y vistas.
 `1`, `2`, `3` seleccionan vistas; `u` solicita una lectura. `d` exporta el búfer RGB565
 para diagnóstico local y pausa la interfaz durante la transferencia. `P` seguido de
 una frecuencia en Hz y salto de línea permite ajustar temporalmente el reloj RGB
-entre 8 y 21 MHz para diagnóstico; al reiniciar vuelve al perfil de 8 MHz.
+entre 15 y 21 MHz para diagnóstico; al reiniciar vuelve al perfil de 20 MHz.
 No registra tokens
 ni contraseñas. Las nueve pruebas del servidor cubren baterías y reglas de alarmas.
 

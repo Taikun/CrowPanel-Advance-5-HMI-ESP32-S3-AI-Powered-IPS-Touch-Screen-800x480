@@ -4,27 +4,42 @@
 #include <esp_lcd_panel_rgb.h>
 #include <esp_lcd_panel_ops.h>
 #include <Adafruit_GFX.h>
+#include "StableRgbDriver.h"
 
 class ScreenCanvas : public Adafruit_GFX {
 public:
-  uint16_t *pixels = nullptr;
+  uint8_t *pixels = nullptr;
   ScreenCanvas() : Adafruit_GFX(800, 480) {}
-  bool begin(uint16_t *buffer) {
+  static uint16_t paletteColor(uint8_t index) {
+    static const uint16_t colors[16]={0x0864,0x10E7,0x21AA,0xF7BF,0x8CB4,0x3659,0x5E75,0xFDC8,0xFA49,0x4807,0x0948,0,0,0,0,0};
+    return colors[index & 15];
+  }
+  static uint8_t colorIndex(uint16_t color) {
+    for (uint8_t i=0;i<16;i++) if (paletteColor(i)==color) return i;
+    return 3;
+  }
+  bool begin(uint8_t *buffer) {
     pixels = buffer;
     return pixels != nullptr;
   }
   void drawPixel(int16_t x, int16_t y, uint16_t color) override {
-    if (pixels && x >= 0 && y >= 0 && x < 800 && y < 480) pixels[(479-y) * 800 + (799-x)] = color;
+    if (!pixels || x<0 || y<0 || x>=800 || y>=480) return;
+    uint32_t pos=(479-y)*800+(799-x); uint8_t index=colorIndex(color);
+    if (pos&1) pixels[pos>>1]=(pixels[pos>>1]&0xF0)|index;
+    else pixels[pos>>1]=(pixels[pos>>1]&0x0F)|(index<<4);
   }
   void fillRect(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t color) override {
     int right = min(800, (int)x + w), bottom = min(480, (int)y + h);
     x = max(0, (int)x); y = max(0, (int)y);
-    if (!pixels) return;
+    if (!pixels || right<=x || bottom<=y) return;
     int left = 800-right, top = 480-bottom;
     right = 800-x; bottom = 480-y;
+    uint8_t index=colorIndex(color);
     for (int row = top; row < bottom; row++) {
-      uint16_t *p = pixels + row * 800;
-      for (int col = left; col < right; col++) p[col] = color;
+      uint8_t *p=pixels+row*400; int first=left,last=right;
+      if (first&1) { p[first>>1]=(p[first>>1]&0xF0)|index; first++; }
+      if (last&1) { last--; p[last>>1]=(p[last>>1]&0x0F)|(index<<4); }
+      if (last>first) memset(p+(first>>1),index|(index<<4),(last-first)/2);
     }
   }
   void writeFillRect(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t color) override { fillRect(x,y,w,h,color); }
@@ -35,8 +50,11 @@ public:
 
 class AdvanceBoard {
   esp_lcd_panel_handle_t lcd = nullptr;
-  uint16_t *frames[2] = {};
-  uint8_t frontFrame = 0, backFrame = 1;
+  uint8_t *frames[2] = {};
+  volatile uint8_t frontFrame = 0;
+  uint8_t backFrame = 1;
+  volatile int32_t pendingBuffer = -1;
+  uint32_t expandedPairs[256] = {};
   volatile uint32_t completedFrames = 0;
   uint32_t queuedAtFrame = 0, lastSwapWarning = 0;
   bool swapPending = false;
@@ -47,7 +65,18 @@ class AdvanceBoard {
   static bool IRAM_ATTR frameComplete(esp_lcd_panel_handle_t,
                                     const esp_lcd_rgb_panel_event_data_t *, void *context) {
     AdvanceBoard *self = static_cast<AdvanceBoard *>(context);
+    if (self->pendingBuffer>=0) {
+      self->frontFrame=self->pendingBuffer;
+      self->pendingBuffer=-1;
+    }
     self->completedFrames = self->completedFrames + 1;
+    return false;
+  }
+  static bool IRAM_ATTR fillBounce(esp_lcd_panel_handle_t,void *buffer,int position,int length,void *context) {
+    AdvanceBoard *self=static_cast<AdvanceBoard *>(context);
+    const uint8_t *source=self->frames[self->frontFrame]+position/2;
+    uint32_t *target=static_cast<uint32_t *>(buffer);
+    for (int i=0;i<length/4;i++) target[i]=self->expandedPairs[source[i]];
     return false;
   }
   bool finishSwap() {
@@ -62,7 +91,7 @@ class AdvanceBoard {
       }
       return false;
     }
-    frontFrame=backFrame; backFrame=1-frontFrame;
+    backFrame=1-frontFrame;
     canvas.pixels=frames[backFrame]; swapPending=false;
     return true;
   }
@@ -119,44 +148,55 @@ public:
       touchRead(0x8140, id, 4);
       Serial.printf("TOUCH_READY address=0x%02X native=%dx%d product=%c%c%c\n",touchAddress,touchWidth,touchHeight,id[0],id[1],id[2]);
     } else Serial.println("TOUCH_NOT_FOUND");
+    for (int i=0;i<2;i++) {
+      frames[i]=(uint8_t *)heap_caps_calloc(800*480/2,1,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+      if (!frames[i]) { Serial.println("INDEXED_FRAME_ALLOC_FAILED"); return false; }
+    }
+    for (int i=0;i<256;i++) expandedPairs[i]=(uint32_t)ScreenCanvas::paletteColor(i>>4)|((uint32_t)ScreenCanvas::paletteColor(i&15)<<16);
+    canvas.begin(frames[backFrame]);
     esp_lcd_rgb_panel_config_t c = {};
     c.clk_src = LCD_CLK_SRC_DEFAULT; c.data_width = 16; c.bits_per_pixel = 16;
-    c.num_fbs = 2; c.dma_burst_size = 64; c.bounce_buffer_size_px = 0;
+    c.num_fbs = 0; c.dma_burst_size = 64; c.bounce_buffer_size_px = 800*20;
     c.hsync_gpio_num=40; c.vsync_gpio_num=41; c.de_gpio_num=42; c.pclk_gpio_num=39; c.disp_gpio_num=-1;
     const int pins[16]={21,47,48,45,38,9,10,11,12,13,14,7,17,18,3,46};
     memcpy(c.data_gpio_nums,pins,sizeof(pins));
-    c.timings.pclk_hz=8000000; c.timings.h_res=800; c.timings.v_res=480;
+    c.timings.pclk_hz=20000000; c.timings.h_res=800; c.timings.v_res=480;
     c.timings.hsync_pulse_width=4; c.timings.hsync_back_porch=8; c.timings.hsync_front_porch=8;
     c.timings.vsync_pulse_width=4; c.timings.vsync_back_porch=8; c.timings.vsync_front_porch=8;
-    c.timings.flags.pclk_active_neg=1; c.flags.fb_in_psram=1;
-    esp_err_t error=esp_lcd_new_rgb_panel(&c,&lcd);
-    if (error==ESP_OK) error=esp_lcd_rgb_panel_get_frame_buffer(lcd,2,(void **)&frames[0],(void **)&frames[1]);
+    c.timings.flags.pclk_active_neg=1; c.flags.no_fb=1;
+    esp_err_t error=advance_esp_lcd_new_rgb_panel(&c,&lcd);
     if (error==ESP_OK) {
-      memset(frames[0],0,800*480*2); memset(frames[1],0,800*480*2);
       esp_lcd_rgb_panel_event_callbacks_t callbacks={};
+      callbacks.on_bounce_empty=fillBounce;
       callbacks.on_frame_buf_complete=frameComplete;
-      error=esp_lcd_rgb_panel_register_event_callbacks(lcd,&callbacks,this);
+      error=advance_esp_lcd_rgb_panel_register_event_callbacks(lcd,&callbacks,this);
     }
     if (error==ESP_OK) error=esp_lcd_panel_reset(lcd);
     if (error==ESP_OK) error=esp_lcd_panel_init(lcd);
     if (error!=ESP_OK) { Serial.printf("LCD_INIT_ERROR %s\n",esp_err_to_name(error)); return false; }
-    Serial.println("RGB_DOUBLE_BUFFER_READY direct_dma=1 pclk=8000000");
-    return canvas.begin(frames[backFrame]);
+    Serial.println("RGB_INDEXED_READY palette=16 bounce_lines=20 pclk=20000000 automatic_restart=0");
+    return true;
   }
   bool prepareFrame() { return finishSwap(); }
   bool setPixelClock(uint32_t hz) {
-    if (!lcd || hz<8000000 || hz>21000000) return false;
-    esp_err_t error=esp_lcd_rgb_panel_set_pclk(lcd,hz);
-    if (error==ESP_OK) error=esp_lcd_rgb_panel_restart(lcd);
+    if (!lcd || hz<15000000 || hz>21000000) return false;
+    esp_err_t error=advance_esp_lcd_rgb_panel_set_pclk(lcd,hz);
+    if (error==ESP_OK) error=advance_esp_lcd_rgb_panel_restart(lcd);
     Serial.printf("RGB_PCLK_REQUEST hz=%lu status=%s\n",(unsigned long)hz,esp_err_to_name(error));
     return error==ESP_OK;
   }
-  const uint16_t *displayedPixels() const { return frames[swapPending?backFrame:frontFrame]; }
+  void dumpFrame(Stream &output) const {
+    const uint8_t *source=frames[frontFrame]; uint32_t block[256];
+    for (int pos=0;pos<800*480/2;pos+=256) {
+      int count=min(256,800*480/2-pos);
+      for (int i=0;i<count;i++) block[i]=expandedPairs[source[pos+i]];
+      output.write((const uint8_t *)block,count*4);
+    }
+  }
   bool show() {
     if (!lcd || !canvas.pixels || swapPending) return false;
-    esp_err_t error=esp_lcd_panel_draw_bitmap(lcd,0,0,800,480,canvas.pixels);
-    if (error!=ESP_OK) { Serial.printf("LCD_DRAW_ERROR %s\n",esp_err_to_name(error)); return false; }
     queuedAtFrame=completedFrames; swapPending=true;
+    __sync_synchronize(); pendingBuffer=backFrame;
     return finishSwap();
   }
   bool tap(int &x, int &y) {
