@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh Core01 panel metrics each minute
+
+[Timer]
+OnBootSec=20
+OnUnitActiveSec=60
+AccuracySec=5
+Unit=core01-panel-collector.service
+
+[Install]
+WantedBy=timers.target

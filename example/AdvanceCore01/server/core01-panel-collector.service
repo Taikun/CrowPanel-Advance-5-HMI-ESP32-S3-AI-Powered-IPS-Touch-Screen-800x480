@@ -1,0 +1,16 @@
+[Unit]
+Description=Collect read-only Core01 metrics for CrowPanel
+After=docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/core01-panel-collector.env
+ExecStart=/usr/bin/python3 /opt/core01-panel/core01_panel.py --collect
+RuntimeDirectory=core01-panel
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+ReadWritePaths=/run/core01-panel

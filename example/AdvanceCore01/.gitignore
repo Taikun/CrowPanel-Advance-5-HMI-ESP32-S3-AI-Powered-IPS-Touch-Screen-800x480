@@ -1,0 +1,14 @@
+panel_config.h
+wifi_bootstrap.h
+build/
+private-backup/
+.private/
+.env
+*.env
+!*.env.example
+__pycache__/
+*.pyc
+*.bin
+*.elf
+*.map
+*.log

@@ -1,0 +1,19 @@
+[Unit]
+Description=Read-only Core01 metrics endpoint for CrowPanel
+After=network-online.target core01-panel-collector.service
+Wants=network-online.target core01-panel-collector.timer
+
+[Service]
+DynamicUser=yes
+EnvironmentFile=/etc/core01-panel.env
+ExecStart=/usr/bin/python3 /opt/core01-panel/core01_panel.py
+Restart=on-failure
+RestartSec=10
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
